@@ -1,0 +1,14 @@
+# environment files
+.env
+backend/.env
+dashboard/.env.local
+
+# build artifacts
+backend/app.exe
+backend/api.exe
+dashboard/node_modules
+dashboard/.next
+
+# OS junk
+.DS_Store
+Thumbs.db
