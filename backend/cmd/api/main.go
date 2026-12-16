@@ -29,7 +29,7 @@ func healthHandler(db *database.DB) http.HandlerFunc {
         json.NewEncoder(w).Encode(HealthResponse{
             Status:  "ok",
             Service: "fjordguard-api",
-            Version: "0.1.0",
+            Version: "0.2.0-minimal",
             DB:      dbState,
         })
     }
@@ -62,11 +62,7 @@ func main() {
             http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
         }
     })
-    mux.HandleFunc("/api/ingestion-runs", server.ListIngestionRuns)
     mux.HandleFunc("/api/ask", server.Ask)
-    mux.HandleFunc("/api/actions", server.RequestAction)
-    mux.HandleFunc("/api/audit", server.ListAudit)
-    mux.HandleFunc("/api/tests/prompt-injection", server.RunInjectionTests)
 
     handler := api.CORSMiddleware(mux)
 
