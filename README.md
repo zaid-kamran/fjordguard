@@ -119,7 +119,7 @@ Indexes:
 
 ---
 
-## Full-text search (DAT220)
+## Full-text search 
 
 Retrieval uses a `tsvector` column and a GIN index, not `ILIKE`.
 
