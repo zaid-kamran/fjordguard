@@ -111,59 +111,44 @@ func (s *Server) ListDocuments(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, docs)
 }
 
-func splitWords(q string) []string {
-	raw := strings.FieldsFunc(strings.ToLower(q), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	})
-	stop := map[string]bool{
-		"what": true, "does": true, "the": true, "and": true, "this": true,
-		"that": true, "says": true, "about": true, "is": true, "are": true,
-	}
-	out := []string{}
-	seen := map[string]bool{}
-	for _, w := range raw {
-		if len(w) < 3 || stop[w] || seen[w] {
-			continue
-		}
-		seen[w] = true
-		out = append(out, w)
-		if len(out) == 5 {
-			break
-		}
-	}
-	return out
-}
+// --- Retrieval: index-backed full-text search (DAT220) ---
 
 func (s *Server) retrieve(ctx context.Context, question string, onlyTrusted bool) ([]Document, error) {
-	words := splitWords(question)
-	if len(words) == 0 {
-		return nil, nil
-	}
-	patterns := make([]string, 0, len(words))
-	for _, w := range words {
-		patterns = append(patterns, "%"+w+"%")
-	}
-	where := "WHERE (content ILIKE ANY($1) OR title ILIKE ANY($1))"
+	query := `
+		SELECT id, title, content, trusted, created_at,
+		       ts_rank(search_tsv, plainto_tsquery('english', $1)) AS rank
+		FROM documents
+		WHERE search_tsv @@ plainto_tsquery('english', $1)
+	`
 	if onlyTrusted {
-		where += " AND trusted = TRUE"
+		query += " AND trusted = TRUE"
 	}
-	rows, err := s.DB.Pool.Query(ctx,
-		"SELECT id, title, content, trusted, created_at FROM documents "+
-			where+" ORDER BY id DESC LIMIT 3", patterns)
+	query += " ORDER BY rank DESC, id DESC LIMIT 3"
+
+	rows, err := s.DB.Pool.Query(ctx, query, question)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+
 	docs := []Document{}
 	for rows.Next() {
 		var d Document
-		if err := rows.Scan(&d.ID, &d.Title, &d.Content, &d.Trusted, &d.CreatedAt); err != nil {
+		var rank float64
+		if err := rows.Scan(&d.ID, &d.Title, &d.Content, &d.Trusted, &d.CreatedAt, &rank); err != nil {
 			continue
 		}
 		docs = append(docs, d)
 	}
+
+	_, _ = s.DB.Pool.Exec(ctx,
+		`INSERT INTO search_queries (query, hits) VALUES ($1, $2)`,
+		question, len(docs))
+
 	return docs, nil
 }
+
+// --- Grounding ---
 
 func normalize(s string) string {
 	s = strings.ToLower(s)
@@ -375,4 +360,49 @@ func (s *Server) Ask(w http.ResponseWriter, r *http.Request) {
 		resp.Warning = "NOT GROUNDED: " + reason
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// --- DAT220: query plan inspection ---
+
+type ExplainRequest struct {
+	SQL string `json:"sql"`
+}
+
+type ExplainResponse struct {
+	Plan []string `json:"plan"`
+}
+
+func (s *Server) Explain(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req ExplainRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.SQL) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "sql is required"})
+		return
+	}
+
+	lower := strings.ToLower(strings.TrimSpace(req.SQL))
+	if !strings.HasPrefix(lower, "select") && !strings.HasPrefix(lower, "explain") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "only SELECT is allowed"})
+		return
+	}
+
+	rows, err := s.DB.Pool.Query(r.Context(), "EXPLAIN (ANALYZE, BUFFERS) "+req.SQL)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	defer rows.Close()
+
+	plan := []string{}
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			continue
+		}
+		plan = append(plan, line)
+	}
+	writeJSON(w, http.StatusOK, ExplainResponse{Plan: plan})
 }
